@@ -1,0 +1,7 @@
+# 思源插件目录里不应进仓库的开发残留
+*.bak-*
+*.log
+node_modules/
+package.zip
+.DS_Store
+Thumbs.db

@@ -1,0 +1,548 @@
+/* rss-reader：只补原生组件不含的细节，其余一律交给思源原生 .b3-* 组件 */
+
+/* 左侧统一基准线：顶栏标题、文章列表、预览正文共用同一个左边界 --rss-left。
+   之前标题靠原生 .block__icons 的内边距定位、列表靠原生 .b3-list-item 的外边距+内边距定位，
+   桌面与移动端的原生值不同（移动端顶栏内边距更大），标题与列表文字就错开了；
+   现在两边都改由本插件自己的 padding 定位，统一落在 --rss-left 上，跨端一致 */
+.rss-icons,
+.rss-preview,
+.rss-body {
+  --rss-left: 12px;
+}
+
+/* 预览正文的水平内边距：顶栏标题与正文共用这一个值，保证左对齐；
+   12px = 原生 .b3-list-item 的 8px 外边距 + 4px 内边距，与列表文字同一条边界 */
+.rss-icons,
+.rss-preview {
+  --rss-preview-pad: 12px;
+}
+
+/* ---------------- 顶栏 ---------------- */
+.rss-icons {
+  overflow: hidden;
+  flex: 0 0 auto;
+  /* 顶栏左内边距不再依赖原生 .block__icons：桌面 8px、移动端更宽，
+     会把标题推到右边与列表错开。这里归零，标题位置改由 .rss-logo 的 padding 决定。
+     必须用 !important：.rss-icons 与原生 .block__icons 同权重（都是单类选择器），
+     移动端原生样式后加载时会赢下这条规则，只有 !important 才能保证归零 */
+  padding-left: 0 !important;
+}
+
+/* 标题沿用原生 .block__logo：尺寸对齐原生 .block__icon 的 24px 圆角色块。
+   左边界改由本插件自己算：.rss-icons 的左内边距已归零，标题文字直接落在 --rss-left 上，
+   与下方文章列表文字同一条边界（桌面 / 移动端一致） */
+.rss-icons .rss-logo {
+  min-height: 24px;
+  /* 左外边距交给 --rss-title-shift（index.js 实测后写入的差值），默认 0；
+     !important 压过原生 .block__logo 的 margin: 0 8px */
+  margin: 0 2px 0 var(--rss-title-shift, 0px) !important;
+  padding: 0 6px 0 var(--rss-left, 12px) !important;
+  min-width: 0;
+  border-radius: var(--b3-border-radius);
+  cursor: default;
+}
+
+.rss-icons .rss-logo--link {
+  cursor: pointer;
+}
+
+/* 可点击的标题（进入文件夹/订阅源后显示的名称）：沿用原生图标的悬浮样式，
+   即 .block__icon:hover 使用的 --b3-list-icon-hover，形状同样是圆角小色块 */
+.rss-icons .rss-logo--link:hover,
+.rss-icons .rss-logo--link:active {
+  background-color: var(--b3-list-icon-hover, var(--b3-list-hover));
+  color: var(--b3-theme-on-background);
+}
+
+.rss-icons .rss-logo__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 顶栏按钮常显：由 markup 上的原生 .block__icon--show 负责，无需覆盖 opacity */
+
+/* 刷新进行中：图标由原生 .fn__rotate 转圈，点击即中止，图标保持原样 */
+.rss-icons .block__icon.rss-busy {
+  color: var(--b3-theme-primary);
+  cursor: pointer;
+}
+
+/* ---------------- 列表 ---------------- */
+.rss-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  /* 列表左边界 = 面板内容左边界，行内文字再由 --rss-left 缩进；
+     !important 压过原生 .b3-list 的内边距，保证与顶栏标题同一条基准线 */
+  padding-left: 0 !important;
+  overflow-y: scroll;
+  -webkit-overflow-scrolling: touch;
+}
+
+.rss-body > li {
+  cursor: pointer;
+}
+
+/* 「更多」等按钮原地浮在行尾（参考书签+），文字不因按钮出现而重排。
+   树视图行默认隐藏；文章行的预览/更多则常显（见下方规则）。 */
+.rss-body > li > .b3-list-item__action {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  transform: translateY(-50%);
+  margin: 0;
+  z-index: 1;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* 文章行：预览 + 更多常显，按原生顺序排在标题后面，不再为悬浮按钮预留空白 */
+.rss-body > li.rss-article > .b3-list-item__action {
+  display: flex;
+  position: static;
+  transform: none;
+  opacity: 1;
+  pointer-events: auto;
+  margin: 0 0 0 4px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .rss-body > li:hover > .b3-list-item__action {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  /* 按钮出现时占用同一位置的未读圆点让位（视觉上被按钮盖住） */
+  .rss-body > li:hover > .rss-dot {
+    visibility: hidden;
+  }
+}
+
+/* 选中（当前打开）的行常显「更多」按钮：与书签+ 一致，只要这一项被选中，
+   按钮就直接显示，点击即可打开行菜单，不必悬浮/长按。
+   不包媒体查询——移动端 WebView 往往上报 hover:hover，按媒体查询判断会失效 */
+.rss-body > li.b3-list-item--focus > .b3-list-item__action {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.rss-body > li.b3-list-item--focus > .rss-dot {
+  visibility: hidden;
+}
+
+/* 树列表整体左移且图标-文字收紧——行盒左右边距 8→2、行内边距 4→0，
+   根级行首占位 4→2（见 index.js leafPad/treeToggle），图标与文字间距 24→8。
+   各端一致；子源 18px 缩进语义保留 */
+.rss-body > li.b3-list-item {
+  margin-left: 2px;
+  margin-right: 2px;
+  padding-left: 0;
+}
+
+.rss-body .b3-list-item__graphic {
+  margin-right: 8px;
+}
+
+
+/* 文章行与日期分组：左边缘统一到 --rss-left，与顶栏标题文字对齐。
+   行内文字不再叠加原生内边距，两边落在同一条基准线上 */
+.rss-body > li.rss-article,
+.rss-body > li.rss-group {
+  margin-left: 0;
+  padding-left: var(--rss-left, 12px);
+}
+
+.rss-body > li.rss-article .b3-list-item__text,
+.rss-body > li.rss-group .b3-list-item__text {
+  padding-left: 0;
+}
+
+/* 树视图的二级缩进由行首 toggle 的 padding-left 控制（见 index.js leafPad） */
+
+/* 当前打开的文件夹/视图/订阅源：与原生图标悬浮同一底色，不做整行高亮
+   （需要 !important 是因为思源自带的 .layout__tab--active 规则优先级更高） */
+.rss-body > li.b3-list-item--focus {
+  background-color: var(--b3-list-icon-hover, var(--b3-list-hover)) !important;
+  color: var(--b3-theme-on-background);
+}
+
+/* 未读加粗、已读淡化 */
+.rss-unread .b3-list-item__text {
+  font-weight: 600;
+}
+
+.rss-read .b3-list-item__text {
+  opacity: 0.55;
+}
+
+/* 日期分组标题：只保留字号/字重，高度与左内边距沿用原生 .b3-list-item */
+.rss-body > li.rss-group {
+  background: none !important;
+  cursor: default;
+  opacity: 0.55;
+}
+
+.rss-body > li.rss-group:hover {
+  background: none !important;
+}
+
+.rss-body > li.rss-group .b3-list-item__text {
+  font-size: 0.85em;
+  font-weight: 600;
+}
+
+/* 文章行：标题宽度交给原生 .b3-list-item__text（flex:1 + 单行省略），这里不再重复声明 */
+
+/* 来源名最多显示四个汉字的宽度（1 汉字 ≈ 1em），超出直接裁掉，不加省略号 */
+.rss-article > .b3-list-item__meta.rss-meta {
+  max-width: 4em;
+  overflow: hidden;
+  text-overflow: clip;
+  white-space: nowrap;
+  opacity: 0.6;
+}
+
+/* 来源名可点击：进入对应订阅源 */
+.rss-meta__feed[data-act] {
+  cursor: pointer;
+}
+
+.rss-meta__feed[data-act]:hover {
+  color: var(--b3-theme-primary);
+  text-decoration: underline;
+}
+
+/* 订阅源 favicon：占满原生 graphic 槽（16px），列表行与顶栏共用 */
+.rss-feed-icon {
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+  border-radius: 2px;
+  display: block;
+}
+
+/* 多选态 */
+.rss-article.is-selected,
+.rss-pickable.is-selected {
+  background-color: var(--b3-theme-primary-lightest, rgba(53, 120, 255, 0.12));
+}
+
+.rss-check {
+  color: var(--b3-theme-primary);
+}
+
+/* 未读标记：与「更多」按钮同心（按钮 right:4px、宽 22px，中心距右 15px），层级更低 */
+.rss-dot {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  margin-top: -3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: var(--b3-theme-primary);
+  opacity: 0.85;
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* 有未读圆点的行：标题右侧留出圆点宽度，长名称不会压到圆点上 */
+.rss-body > li.rss-has-dot > .b3-list-item__text {
+  padding-right: 20px;
+}
+
+/* 空状态：图标 + 说明 + 主操作 */
+.rss-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 32px 16px;
+  text-align: center;
+  font-size: 13px;
+  list-style: none;
+  cursor: default !important;
+  color: var(--b3-theme-on-surface);
+}
+
+.rss-empty__icon {
+  width: 32px;
+  height: 32px;
+  opacity: 0.35;
+}
+
+.rss-empty__text {
+  opacity: 0.7;
+}
+
+/* 空状态的操作按钮直接使用原生尺寸 */
+
+/* ---------------- 侧栏预览 ---------------- */
+.rss-preview {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px var(--rss-preview-pad, 12px);
+  /* 抓取全文时的原生加载遮罩（fn__loading）需要这个定位基准 */
+  position: relative;
+  /* 跟随思源编辑器的正文字号；没有该变量时回退 15px */
+  font-size: var(--b3-font-size-editor, 15px);
+  line-height: 1.7;
+  word-break: break-word;
+  color: var(--b3-theme-on-background);
+}
+
+.rss-preview__meta {
+  font-size: 0.85em;
+  opacity: 0.6;
+  margin-bottom: 10px;
+}
+
+/* 预览页音视频：播客用原生 audio，视频用原生 video，站外视频用 16:9 iframe */
+.rss-preview__media {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.rss-preview__media audio,
+.rss-preview__media video,
+.rss-preview__media iframe {
+  width: 100%;
+  max-width: 100%;
+  border: 0;
+  border-radius: var(--b3-border-radius);
+}
+
+.rss-preview__media iframe {
+  aspect-ratio: 16 / 9;
+}
+
+/* 正文底部：上一篇 / 下一篇（一行文字按钮，无分割线、无标题） */
+.rss-pager {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+.rss-pager__item {
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  background: none;
+  color: var(--b3-theme-primary);
+  font-size: 0.85em;
+  line-height: 24px;
+  border-radius: var(--b3-border-radius);
+  cursor: pointer;
+}
+
+.rss-pager__item:hover {
+  background-color: var(--b3-list-icon-hover);
+}
+
+.rss-pager__item--next {
+  margin-left: auto;
+}
+
+/* 点击翻页模式：正文左右整块可点，给个指针提示 */
+.rss-preview--tap {
+  cursor: pointer;
+  /* 点正文翻页时不要浏览器的按下高亮/选中样式 */
+  -webkit-tap-highlight-color: transparent;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* 翻页区域里的文本仍可复制、链接仍可点 */
+.rss-preview--tap .rss-preview__content {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.rss-preview--tap a,
+.rss-preview--tap button {
+  cursor: auto;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* 预览顶栏标题：与订阅源标题共用 .rss-logo 基线，高度/圆角/悬浮底色保持一致；
+   左内边距取 --rss-left，让文字落在 12px，与预览正文、文章列表同一条左边界 */
+.rss-icons .rss-preview-logo {
+  flex: 0 1 auto;
+  min-width: 0;
+  min-height: 24px;
+  margin: 0 6px 0 var(--rss-title-shift, 0px) !important;
+  padding: 0 4px 0 var(--rss-left, 12px) !important;
+  border-radius: var(--b3-border-radius);
+  cursor: pointer;
+}
+
+.rss-preview__content img {
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--b3-border-radius);
+}
+
+/* 正文容器与上方元信息使用同一个左边界：抵消 .b3-typography 自带的 padding */
+.rss-preview__content.b3-typography {
+  padding-left: 0;
+  padding-right: 0;
+}
+
+/* 页面里常见的包装/段落级左缩进一律拉齐（列表、引用保留自己的缩进） */
+.rss-preview__content p,
+.rss-preview__content div,
+.rss-preview__content section,
+.rss-preview__content article,
+.rss-preview__content figure,
+.rss-preview__content figcaption,
+.rss-preview__content h1,
+.rss-preview__content h2,
+.rss-preview__content h3,
+.rss-preview__content h4,
+.rss-preview__content h5,
+.rss-preview__content h6 {
+  margin-left: 0;
+  padding-left: 0;
+}
+
+.rss-preview__content > :first-child {
+  margin-top: 0;
+}
+
+.rss-preview__content > :last-child {
+  margin-bottom: 0;
+}
+
+.rss-preview__content a {
+  color: var(--b3-theme-primary);
+}
+
+/* 预览双语翻译：除颜色外完全沿用原文排版，不额外缩放、缩进或加边框 */
+.rss-preview__content .rss-trans {
+  display: block;
+  color: var(--b3-theme-on-surface);
+}
+
+/* 代码块只保留横向滚动；背景、圆角、表格边框交给原生 .b3-typography */
+.rss-preview__content pre {
+  overflow-x: auto;
+}
+
+/* 引用块交给 .b3-typography 自带的样式，这里不再叠加边框，避免出现双竖线 */
+
+.rss-preview__empty {
+  opacity: 0.75;
+  white-space: pre-wrap;
+}
+
+.rss-preview__fetch {
+  margin-top: 12px;
+}
+
+/* 段间距向思源编辑器靠拢（.b3-typography 默认偏大，看着比笔记稀疏） */
+.rss-preview__content p,
+.rss-preview__content ul,
+.rss-preview__content ol,
+.rss-preview__content figure {
+  margin-top: 0.4em;
+  margin-bottom: 0.4em;
+}
+
+.rss-preview__content h1,
+.rss-preview__content h2,
+.rss-preview__content h3,
+.rss-preview__content h4,
+.rss-preview__content h5,
+.rss-preview__content h6 {
+  margin-top: 0.9em;
+  margin-bottom: 0.4em;
+}
+
+/* ---------------- 对话框表单 ---------------- */
+/* 行结构改用原生 .b3-label（标题/说明/控件与思源设置面板同源）。
+   弹窗 .b3-dialog__content 自带的内边距让给行内边距，避免双重缩进 */
+.rss-dialog-fields {
+  padding: 0;
+}
+
+.rss-field__label {
+  margin: 0;
+}
+
+/* 原生 .b3-label__text 用 !important 固定了 14px，这里必须同权重覆盖 */
+.rss-field__hint {
+  margin: 0;
+  font-size: 12px !important;
+  opacity: 0.6;
+}
+
+.rss-field .b3-text-field,
+.rss-field .b3-select,
+.rss-field .rss-iconpick {
+  margin-top: 8px;
+}
+
+/* 视图图标选择器：原生 .block__icon 提供尺寸与悬浮态，这里只管排布、滚动与选中态 */
+.rss-iconpick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 2px 0;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.rss-iconpick__search {
+  width: 100%;
+  margin-bottom: 6px;
+}
+
+.rss-iconpick__item {
+  cursor: pointer;
+  border-radius: var(--b3-border-radius);
+}
+
+.rss-iconpick__item.block__icon--active {
+  color: var(--b3-theme-primary);
+  background-color: var(--b3-theme-primary-lightest, rgba(53, 120, 255, 0.14));
+}
+
+/* ---------------- 搜索栏 ---------------- */
+.rss-search {
+  flex: 0 0 auto;
+  padding: 6px 8px 2px;
+}
+
+.rss-search > .b3-form__icon {
+  width: 100%;
+}
+
+.rss-search__input {
+  width: 100%;
+}
+
+/* ---------------- 设置面板 ---------------- */
+/* 原生 Setting 没有分组头，这里只做一层视觉分层 */
+.b3-label.rss-setting-heading {
+  padding-top: 8px;
+}
+
+.rss-setting-heading .b3-label__text {
+  font-size: 13px;
+  font-weight: 600;
+  opacity: 0.7;
+}
+
+/* ---------------- 面板聚焦 ---------------- */
+/* 面板本身要能拿到键盘焦点（方向键翻页要求焦点落在侧栏面板内），
+   但不要浏览器默认的聚焦描边 */
+.rss-dock:focus,
+.rss-dock:focus-visible {
+  outline: none;
+}

@@ -1,0 +1,36 @@
+{
+  "name": "rss-reader",
+  "author": "enneaa",
+  "version": "0.11.15",
+  "minAppVersion": "3.8.0",
+  "backends": [],
+  "frontends": [
+    "desktop",
+    "mobile",
+    "browser-desktop",
+    "browser-mobile"
+  ],
+  "displayName": {
+    "default": "Jiumu Reader",
+    "zh_CN": "九木阅读"
+  },
+  "description": {
+    "default": "Read RSS/Atom feeds in a dock panel and save articles as notes.",
+    "zh_CN": "在侧栏中阅读 RSS/Atom 订阅，一键把文章保存为笔记文档。"
+  },
+  "readme": {
+    "default": "README.md",
+    "zh_CN": "README.md"
+  },
+  "funding": {
+    "custom": []
+  },
+  "keywords": [
+    "rss",
+    "atom",
+    "feed",
+    "reader",
+    "news"
+  ],
+  "url": "https://github.com/enneaa/rss-reader"
+}
