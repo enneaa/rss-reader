@@ -101,6 +101,8 @@ const DEFAULT_DATA = () => ({
         treeUnreadOnly: false,
         // 上次成功拉取的时间（本机），用于跨重启的间隔节流
         lastRefreshAt: 0,
+        // 文章列表的呈现视图按「kind|id」各自记忆：compact / summary / expanded
+        viewModeBySource: {},
     },
 });
 
@@ -2959,6 +2961,51 @@ class RssReader extends Plugin {
         return ui.view || "tree";
     }
 
+    // 文章列表的呈现视图（compact / summary / expanded）按「kind|id」各自记忆，
+    // key 与 activeKind/activeId 同源：订阅源、内置视图、自定义视图、文件夹各记各的。
+    currentSourceKey() {
+        const ui = (this.data && this.data.ui) || {};
+        return (ui.activeKind || "") + "|" + (ui.activeId || "");
+    }
+
+    currentViewMode() {
+        const ui = (this.data && this.data.ui) || {};
+        const map = ui.viewModeBySource || {};
+        const mode = map[this.currentSourceKey()];
+        return mode === "summary" || mode === "expanded" ? mode : "compact";
+    }
+
+    setViewMode(mode) {
+        const ui = this.data.ui;
+        if (!ui) {
+            return;
+        }
+        if (!ui.viewModeBySource || typeof ui.viewModeBySource !== "object") {
+            ui.viewModeBySource = {};
+        }
+        const key = this.currentSourceKey();
+        if (mode === "compact") {
+            // 默认视图不落盘，避免配置文件膨胀
+            delete ui.viewModeBySource[key];
+        } else {
+            ui.viewModeBySource[key] = mode;
+        }
+        // 首屏条数随视图密度变化：全文视图每次少加载，摘要视图介于中间
+        this.visibleCount = this.pageSizeFor(mode);
+        this.save();
+        this.renderListBody();
+    }
+
+    pageSizeFor(mode) {
+        if (mode === "expanded") {
+            return 5;
+        }
+        if (mode === "summary") {
+            return 20;
+        }
+        return 40;
+    }
+
     rememberScroll(key, el) {
         if (key && el && typeof el.scrollTop === "number") {
             this.scrollMem.set(key, el.scrollTop);
@@ -3091,6 +3138,10 @@ class RssReader extends Plugin {
         this.restoreScroll(nextKey, this.dockEl.querySelector(".rss-body"));
         this.lastScrollKey = nextKey;
         this.alignHeaderLeft();
+        // 全文视图：首屏正文分片异步补齐
+        if (isList) {
+            this.fillExpandedBodies();
+        }
         if (!this.clickBound) {
             this.clickBound = true;
             this.dockEl.addEventListener("click", (e) => this.onPanelClick(e));
@@ -3936,6 +3987,150 @@ class RssReader extends Plugin {
         return html + "</li>";
     }
 
+    // 摘要视图：标题 + 两行摘要 + 来源/时间，纯文字不带缩略图
+    articleSummaryRow(x) {
+        const a = x.a;
+        const activeView = this.data.ui.activeKind === "view" ? this.viewById(this.data.ui.activeId) : null;
+        const singleSource = this.data.ui.activeKind === "feed" ||
+            !!(activeView && activeView.rule && activeView.rule.type === "later");
+        const feedName = x.feed.title || "";
+        const selectMode = !!this.selectMode;
+        const picked = selectMode && this.selected.has(a.id);
+        const graphic = selectMode
+            ? '<span class="b3-list-item__graphic rss-check"><svg><use xlink:href="#' +
+              (picked ? "iconCheck" : "iconUncheck") + '"></use></svg></span>'
+            : "";
+        const metaParts = [];
+        if (!singleSource && feedName) {
+            metaParts.push('<span class="rss-meta__feed" data-act="open-feed" data-id="' + esc(x.feed.id) +
+                '" role="link" title="' + esc(feedName) + '">' + esc(feedName) + "</span>");
+        }
+        if (a.date) {
+            metaParts.push(esc(new Date(a.date).toLocaleDateString()));
+        }
+        // 摘要为空时从内存正文里取前 200 字兜底，正文未加载则保持空（不触发异步抓取）
+        let summary = plain(a.summary || "");
+        if (!summary) {
+            const store = this.contents[x.feed.id];
+            const raw = store && store[a.guid];
+            if (raw) {
+                summary = plain(raw).slice(0, 200);
+            }
+        }
+        let html = '<li class="b3-list-item rss-article rss-article--summary' + (a.read ? " rss-read" : " rss-unread") +
+            (picked ? " is-selected" : "") +
+            '" data-act="' + (selectMode ? "pick" : "article") + '" data-id="' + esc(a.id) + '">' +
+            graphic +
+            '<span class="b3-list-item__text">' +
+            '<span class="rss-summary__title">' + esc(a.title) + "</span>" +
+            (summary ? '<span class="rss-summary__text">' + esc(summary) + "</span>" : "") +
+            (metaParts.length ? '<span class="rss-summary__meta">' + metaParts.join(" · ") + "</span>" : "") +
+            "</span>";
+        if (!selectMode) {
+            html += '<span class="b3-list-item__action rss-eye" data-act="preview" data-id="' + esc(a.id) +
+                '" aria-label="' + esc(this.i18n.preview) + '"><svg><use xlink:href="#iconEye"></use></svg></span>';
+            html += '<span class="b3-list-item__action rss-more" data-act="article-more" data-id="' + esc(a.id) +
+                '"><svg><use xlink:href="#iconMore"></use></svg></span>';
+        }
+        return html + "</li>";
+    }
+
+    // 全文视图（Google Reader Expanded）：每篇直接展开正文，滚动即阅读。
+    // 正文渲染完全复用预览的 previewBody；正文分片是异步加载的，先在内存里取，
+    // 取不到就渲染占位，渲染完再异步补齐，正文到了只替换那一个块的 DOM。
+    articleExpandedRow(x) {
+        const a = x.a;
+        const feed = x.feed;
+        const selectMode = !!this.selectMode;
+        const picked = selectMode && this.selected.has(a.id);
+        const graphic = selectMode
+            ? '<span class="b3-list-item__graphic rss-check"><svg><use xlink:href="#' +
+              (picked ? "iconCheck" : "iconUncheck") + '"></use></svg></span>'
+            : "";
+        const bodyHtml = this.expandedBodyHtml(x);
+        let html = '<li class="b3-list-item rss-article rss-article--expanded' + (a.read ? " rss-read" : " rss-unread") +
+            (picked ? " is-selected" : "") +
+            '" data-id="' + esc(a.id) + '">' +
+            graphic +
+            '<div class="rss-expanded">' +
+            '<div class="rss-expanded__head" data-act="' + (selectMode ? "pick" : "open-original") + '" data-id="' + esc(a.id) +
+            (selectMode ? "" : '" title="' + esc(this.i18n.openOriginal)) + '">' +
+            '<span class="rss-expanded__title">' + esc(a.title) + "</span>" +
+            '<span class="rss-expanded__meta">' +
+            (feed.title ? '<span class="rss-meta__feed" data-act="open-feed" data-id="' + esc(feed.id) + '">' +
+                esc(feed.title) + "</span> · " : "") +
+            esc(a.date ? new Date(a.date).toLocaleString() : "") +
+            "</span>" +
+            "</div>" +
+            bodyHtml +
+            "</div>";
+        if (!selectMode) {
+            html += '<span class="b3-list-item__action rss-more" data-act="article-more" data-id="' + esc(a.id) +
+                '"><svg><use xlink:href="#iconMore"></use></svg></span>';
+        }
+        return html + "</li>";
+    }
+
+    // 全文视图的单篇正文：优先用内存里已有的分片，没有再渲染占位等待异步补齐
+    expandedBodyHtml(x) {
+        const feed = x.feed;
+        const article = x.a;
+        const store = this.contents[feed.id];
+        const raw = (store && store[article.guid]) || "";
+        if (raw) {
+            return this.previewBody(x);
+        }
+        return '<div class="rss-expanded__loading" data-guid="' + esc(article.guid) + '">' +
+            esc(this.i18n.previewNoContent) + "</div>";
+    }
+
+    // 全文视图渲染后调用：把还没加载正文的分片异步拉进来，到了就替换占位块
+    async fillExpandedBodies() {
+        const body = this.dockEl && this.dockEl.querySelector(".rss-body");
+        if (!body || this.data.ui.view !== "list" || this.currentViewMode() !== "expanded") {
+            return;
+        }
+        const items = this.filteredItems().slice(0, this.visibleCount || 0);
+        const pending = [];
+        items.forEach((x) => {
+            const store = this.contents[x.feed.id];
+            if (store && store[x.a.guid]) {
+                return;
+            }
+            if (body.querySelector('.rss-expanded__loading[data-guid="' + String(x.a.guid).replace(/["\\]/g, "\\$&") + '"]')) {
+                pending.push(x);
+            }
+        });
+        // 控制并发，避免一次拉太多分片
+        await mapLimit(pending, 3, (x) => this.ensureContentFor(x.feed, x.a)
+            .then(() => {
+                if (this.disposed || !this.dockEl) {
+                    return;
+                }
+                const el = this.dockEl.querySelector('.rss-expanded__loading[data-guid="' +
+                    String(x.a.guid).replace(/["\\]/g, "\\$&") + '"]');
+                if (el && this.currentViewMode() === "expanded") {
+                    const wrapper = document.createElement("div");
+                    wrapper.innerHTML = this.previewBody(x);
+                    const node = wrapper.firstElementChild;
+                    if (node) {
+                        el.replaceWith(node);
+                    }
+                }
+            }).catch(() => undefined));
+    }
+
+    articleRowFor(x) {
+        const mode = this.currentViewMode();
+        if (mode === "summary") {
+            return this.articleSummaryRow(x);
+        }
+        if (mode === "expanded") {
+            return this.articleExpandedRow(x);
+        }
+        return this.articleRow(x);
+    }
+
     listHtml(items, start, end) {
         let html = "";
         let last = start > 0 && items[start - 1] ? this.dateBucket(items[start - 1].a.date) : "";
@@ -3945,7 +4140,7 @@ class RssReader extends Plugin {
                 html += this.groupHeader(bucket);
                 last = bucket;
             }
-            html += this.articleRow(items[i]);
+            html += this.articleRowFor(items[i]);
         }
         return html;
     }
@@ -3955,8 +4150,10 @@ class RssReader extends Plugin {
         if (!items.length) {
             return this.emptyHtml(this.emptyText());
         }
-        if (!this.visibleCount || this.visibleCount < 40) {
-            this.visibleCount = 40;
+        // 首屏条数随视图密度：compact 40 / summary 20 / expanded 5
+        const pageSize = this.pageSizeFor(this.currentViewMode());
+        if (!this.visibleCount || this.visibleCount < pageSize) {
+            this.visibleCount = pageSize;
         }
         return this.listHtml(items, 0, Math.min(items.length, this.visibleCount));
     }
@@ -3999,6 +4196,7 @@ class RssReader extends Plugin {
             : this.emptyHtml(this.emptyText());
         body.scrollTop = 0;
         this.scrollMem.set(this.currentScrollKey(), 0);
+        this.fillExpandedBodies();
     }
 
     loadMore() {
@@ -4011,8 +4209,9 @@ class RssReader extends Plugin {
             return;
         }
         const start = this.visibleCount;
-        this.visibleCount = Math.min(items.length, start + 40);
+        this.visibleCount = Math.min(items.length, start + this.pageSizeFor(this.currentViewMode()));
         body.insertAdjacentHTML("beforeend", this.listHtml(items, start, this.visibleCount));
+        this.fillExpandedBodies();
     }
 
     bindScroll() {
@@ -4213,6 +4412,16 @@ class RssReader extends Plugin {
         const hit = this.findArticle(id);
         if (!hit || !hit.article.link) {
             return;
+        }
+        // 打开原文视为已读，与预览行为一致
+        if (!hit.article.read) {
+            hit.article.read = true;
+            hit.article.lastSeen = Date.now();
+            this.dirtyItems.add(hit.feed.id);
+            this.save();
+            if (this.currentViewMode() === "expanded") {
+                this.updateArticleRowState(id);
+            }
         }
         try {
             window.open(hit.article.link);
@@ -4837,6 +5046,9 @@ class RssReader extends Plugin {
         } else if (act === "preview") {
             e.stopPropagation();
             this.openPreview(id);
+        } else if (act === "open-original") {
+            e.stopPropagation();
+            this.openOriginalLink(id);
         } else if (act === "open-feed") {
             // 文章列表里的订阅源名称：点一下进入该订阅源
             e.stopPropagation();
@@ -4904,7 +5116,7 @@ class RssReader extends Plugin {
             }
             // 刚打开时自动聚焦，关闭时不抢焦点（避免每滴重绘都弹键盘）
             this.pendingSearchFocus = !!this.data.ui.searchOpen;
-            this.visibleCount = 40;
+            this.visibleCount = this.pageSizeFor(this.currentViewMode());
             this.render();
         } else if (act === "back") {
             this.goBack();
@@ -4946,7 +5158,7 @@ class RssReader extends Plugin {
     setReadFilter(filter) {
         this.readFilter = filter || "all";
         this.data.ui.readFilter = this.readFilter;
-        this.visibleCount = 40;
+        this.visibleCount = this.pageSizeFor(this.currentViewMode());
         this.save();
         this.render();
     }
@@ -6006,7 +6218,7 @@ class RssReader extends Plugin {
         // 主页面里的搜索词只用于筛订阅源，进入列表后不再沿用（否则列表会被莫名过滤空）
         this.data.ui.query = "";
         this.data.ui.searchOpen = false;
-        this.visibleCount = 40;
+        this.visibleCount = this.pageSizeFor(this.currentViewMode());
         this.save();
         this.render();
         // 目标范围的文章分片可能还在后台加载：补齐后只刷新列表，避免首次进入显示不全
@@ -6032,6 +6244,15 @@ class RssReader extends Plugin {
             {icon: "iconSelect", label: this.i18n.selectMode, click: () => this.toggleSelectMode()},
             {icon: "iconFocus", label: this.i18n.filterFromSearch, click: () => this.editViewDialog()},
         ];
+        // 呈现视图切换：紧凑 / 摘要 / 全文，按当前数据源各自记忆（radio 打勾）
+        const mode = this.currentViewMode();
+        items.push("-");
+        items.push({icon: mode === "compact" ? "iconCheck" : "iconList",
+            label: this.i18n.viewCompact, click: () => this.setViewMode("compact")});
+        items.push({icon: mode === "summary" ? "iconCheck" : "iconAlignCenter",
+            label: this.i18n.viewSummary, click: () => this.setViewMode("summary")});
+        items.push({icon: mode === "expanded" ? "iconCheck" : "iconPreview",
+            label: this.i18n.viewExpanded, click: () => this.setViewMode("expanded")});
         // 与树视图里文件夹/订阅源的「更多」保持一致：订阅源用「编辑源」，文件夹仍为重命名
         const isView = ui.activeKind === "view";
         const isFolder = ui.activeKind === "folder";
@@ -6079,9 +6300,60 @@ class RssReader extends Plugin {
             {icon: "iconCheck", label: this.i18n.markRead, click: () => this.batchFeedRead(true)},
             {icon: "iconUncheck", label: this.i18n.markUnread, click: () => this.batchFeedRead(false)},
             {icon: "iconStar", label: this.i18n.star, click: () => this.batchFeedStar()},
+            {icon: "iconMove", label: this.i18n.moveTo, click: () => this.batchFeedMoveDialog()},
             "-",
             {icon: "iconTrashcan", label: this.i18n.remove, click: () => this.batchFeedDelete()},
         ], pos.x, pos.y);
+    }
+
+    // 多选移动：复用编辑源的文件夹下拉，确认后按 moveFeedToFolder 同款逻辑批量移动
+    batchFeedMoveDialog() {
+        const list = this.selectedFeedList();
+        if (!list.length) {
+            return;
+        }
+        this.showDialog({
+            title: this.i18n.moveTo,
+            fields: [{
+                name: "folderId",
+                label: this.i18n.chooseFolder,
+                type: "select",
+                options: this.folderOptions(),
+                value: "",
+            }],
+            onOk: (v) => {
+                this.batchFeedMoveTo(v.folderId || "");
+            },
+        });
+    }
+
+    batchFeedMoveTo(folderId) {
+        if (folderId && !this.folderById(folderId)) {
+            return;
+        }
+        const list = this.selectedFeedList();
+        let order = this.feedScopeList(folderId || "").reduce((m, f) => Math.max(m, Number(f.order) || 0), 0);
+        let moved = 0;
+        list.forEach((feed) => {
+            if (!feed || feed.isLater) {
+                return;
+            }
+            if ((feed.folderId || "") === (folderId || "")) {
+                return;
+            }
+            feed.folderId = folderId || "";
+            feed.order = ++order;
+            moved += 1;
+        });
+        if (!moved) {
+            return;
+        }
+        if (folderId) {
+            this.data.ui.expanded[folderId] = true;
+        }
+        this.selectedFeeds.clear();
+        this.save();
+        this.render();
     }
 
     showMoreMenu(kind, id, anchor, ev) {

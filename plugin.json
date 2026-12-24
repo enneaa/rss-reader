@@ -1,7 +1,7 @@
 {
   "name": "rss-reader",
   "author": "enneaa",
-  "version": "0.11.15",
+  "version": "0.11.16",
   "minAppVersion": "3.8.0",
   "backends": [],
   "frontends": [
